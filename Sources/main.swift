@@ -178,7 +178,7 @@ final class BorderPrefs {
 // MARK: - Adaptive Notch Metrics
 
 struct NotchMetrics {
-    /// Width between the vertical side walls of the physical notch (excluding top ears).
+    /// Width between the vertical side walls of the physical notch.
     let bodyWidth: CGFloat
     /// Height from the top edge of the display to the bottom edge of the notch.
     let height: CGFloat
@@ -186,6 +186,8 @@ struct NotchMetrics {
     let topEarRadius: CGFloat
     /// Convex bottom corner radius of the notch silhouette.
     let bottomRadius: CGFloat
+    /// Exact horizontal center of the notch in global screen coordinates.
+    let centerXInScreen: CGFloat
     /// Whether this display reports a real hardware notch via NSScreen.
     let hasPhysicalNotch: Bool
 
@@ -194,40 +196,39 @@ struct NotchMetrics {
     static func detect(for screen: NSScreen, prefs: BorderPrefs) -> NotchMetrics {
         let safeTop = screen.safeAreaInsets.top
 
-        var gapWidth: CGFloat = 185.0
+        var notchWidth: CGFloat = 185.0
         var baseHeight: CGFloat = 32.0
+        var centerX: CGFloat = screen.frame.midX
         var hasPhysicalNotch = false
 
         if safeTop > 0,
            let leftArea = screen.auxiliaryTopLeftArea,
            let rightArea = screen.auxiliaryTopRightArea {
-            let detectedGap = rightArea.minX - leftArea.maxX
-            if detectedGap > 40 {
-                gapWidth = detectedGap
+            let detectedWidth = rightArea.minX - leftArea.maxX
+            if detectedWidth > 40 {
+                notchWidth = detectedWidth
                 baseHeight = safeTop
+                centerX = (leftArea.maxX + rightArea.minX) / 2.0
                 hasPhysicalNotch = true
             }
         }
 
-        // Apple's notch scales proportionally with safeAreaInsets.top across models & scaling modes:
-        // - 14"/16" MacBook Pro default scaling: safeTop ≈ 32 pt, gap ≈ 185 pt -> topEar ≈ 6.5 pt, bottomR ≈ 10 pt
-        // - 13"/15" MacBook Air default scaling: safeTop ≈ 37-38 pt, gap ≈ 204 pt -> topEar ≈ 7.5 pt, bottomR ≈ 12 pt
-        // auxiliaryTopLeftArea / auxiliaryTopRightArea bound the outer edge of the concave top ears,
-        // so the vertical body walls sit inward by topEarRadius on each side.
+        // Apple's physical notch width equals screen.frame.width - auxLeft.width - auxRight.width
+        // (e.g. 185 pt on 14"/16" MacBook Pro, ~204 pt on MacBook Air).
+        // The glowing border hugs the *outer* silhouette so 100% of the stroke sits on visible pixels
+        // immediately outside the physical black cutout, with top ears flaring outward into the bezel.
         let height = max(22.0, baseHeight + prefs.extraHeight)
-        let topEarRadius = max(4.0, (height * 0.20).rounded())
-        let baseBottomRadius = (height * 0.31).rounded()
+        let topEarRadius = max(4.0, (height * 0.16).rounded())
+        let baseBottomRadius = (height * 0.30).rounded()
         let bottomRadius = max(4.0, min(height - topEarRadius - 2.0, baseBottomRadius + prefs.extraCornerRadius))
-
-        // Subtract the two concave top-ear flares from the auxiliary gap to align flush with the physical vertical walls.
-        let physicalBodyWidth = gapWidth - (topEarRadius * 2.0)
-        let bodyWidth = max(100.0, physicalBodyWidth + prefs.extraWidth)
+        let bodyWidth = max(100.0, notchWidth + prefs.extraWidth)
 
         return NotchMetrics(
             bodyWidth: bodyWidth,
             height: height,
             topEarRadius: topEarRadius,
             bottomRadius: bottomRadius,
+            centerXInScreen: centerX,
             hasPhysicalNotch: hasPhysicalNotch
         )
     }
@@ -618,7 +619,7 @@ final class OverlayController {
             winY = frame.maxY - winHeight - 4.0 + glowPadding
         }
 
-        let winX = frame.midX - winWidth / 2.0
+        let winX = metrics.centerXInScreen - winWidth / 2.0
         let winFrame = CGRect(x: winX, y: winY, width: winWidth, height: winHeight)
 
         window.setFrame(winFrame, display: false)
