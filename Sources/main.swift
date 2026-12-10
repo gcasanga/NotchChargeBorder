@@ -1,0 +1,738 @@
+import AppKit
+import CoreGraphics
+import QuartzCore
+import IOKit
+import IOKit.ps
+
+// MARK: - Localization (ES / EN)
+
+enum L10n {
+    static let isSpanish: Bool = {
+        (Locale.preferredLanguages.first ?? "en").lowercased().hasPrefix("es")
+    }()
+
+    static var charging: String { isSpanish ? "Cargando" : "Charging" }
+    static var hiddenNotCharging: String { isSpanish ? "Oculto (sin cargar)" : "Hidden (not charging)" }
+    static var hiddenFull: String { isSpanish ? "Oculto (100% completa)" : "Hidden (100% charged)" }
+    static var liveMode: String { isSpanish ? "En vivo (batería real)" : "Live (Real Battery)" }
+    static var previewMenu: String { isSpanish ? "Probar colores" : "Preview Colors" }
+    static var shapeMenu: String { isSpanish ? "Forma" : "Shape" }
+    static var shapeNotch: String { isSpanish ? "Notch (adaptativo)" : "Notch (Adaptive)" }
+    static var shapePill: String { isSpanish ? "Pill (isla flotante)" : "Pill (Floating Island)" }
+    static var adjustMenu: String { isSpanish ? "Ajustar al notch / isla" : "Fit to Notch / Island" }
+    static var widthAuto: String { isSpanish ? "Auto (Notch físico)" : "Auto (Physical Notch)" }
+    static var widthCompact: String { isSpanish ? "DynamicLake Compacto (+56 pt)" : "DynamicLake Compact (+56 pt)" }
+    static var widthSlim: String { isSpanish ? "DynamicLake Slim (+100 pt)" : "DynamicLake Slim (+100 pt)" }
+    static var widthWide: String { isSpanish ? "DynamicLake Grande (+140 pt)" : "DynamicLake Wide (+140 pt)" }
+    static var wider2: String { isSpanish ? "Ancho +2 pt" : "Width +2 pt" }
+    static var narrower2: String { isSpanish ? "Ancho -2 pt" : "Width -2 pt" }
+    static var wider10: String { isSpanish ? "Ancho +10 pt" : "Width +10 pt" }
+    static var narrower10: String { isSpanish ? "Ancho -10 pt" : "Width -10 pt" }
+    static var heightPlus: String { isSpanish ? "Alto +1 pt" : "Height +1 pt" }
+    static var heightMinus: String { isSpanish ? "Alto -1 pt" : "Height -1 pt" }
+    static var radiusPlus: String { isSpanish ? "Curvatura +1 pt" : "Corner Radius +1 pt" }
+    static var radiusMinus: String { isSpanish ? "Curvatura -1 pt" : "Corner Radius -1 pt" }
+    static var resetAuto: String { isSpanish ? "Restablecer ajustes automáticos" : "Reset to Auto Fit" }
+    static var thicknessMenu: String { isSpanish ? "Grosor de línea" : "Line Thickness" }
+    static var thin: String { isSpanish ? "Fina (2.0 pt)" : "Thin (2.0 pt)" }
+    static var medium: String { isSpanish ? "Media (3.0 pt)" : "Medium (3.0 pt)" }
+    static var bold: String { isSpanish ? "Gruesa (4.5 pt)" : "Bold (4.5 pt)" }
+    static var directionMenu: String { isSpanish ? "Dirección de avance" : "Progress Direction" }
+    static var dirLeftToRight: String { isSpanish ? "Izquierda → Derecha" : "Left → Right" }
+    static var dirSymmetric: String { isSpanish ? "Simétrico desde el centro" : "Symmetric from Center" }
+    static var glowToggle: String { isSpanish ? "Brillo neón (Glow)" : "Neon Glow" }
+    static var quit: String { isSpanish ? "Salir" : "Quit" }
+}
+
+// MARK: - Battery State
+
+struct BatteryInfo: Equatable {
+    let isCharging: Bool
+    let isCharged: Bool
+    let percent: Int
+
+    var shouldShow: Bool {
+        return isCharging && !isCharged && percent < 100
+    }
+
+    static func color(for percent: Int) -> NSColor {
+        if percent <= 10 {
+            return NSColor(calibratedRed: 1.0, green: 0.27, blue: 0.23, alpha: 1.0) // Red #FF453A
+        } else if percent <= 60 {
+            return NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.04, alpha: 1.0) // Yellow #FFD60A
+        } else {
+            return NSColor(calibratedRed: 0.19, green: 0.82, blue: 0.35, alpha: 1.0) // Green #30D158
+        }
+    }
+
+    static func colorName(for percent: Int) -> String {
+        if percent <= 10 {
+            return L10n.isSpanish ? "Rojo" : "Red"
+        } else if percent <= 60 {
+            return L10n.isSpanish ? "Amarillo" : "Yellow"
+        } else {
+            return L10n.isSpanish ? "Verde" : "Green"
+        }
+    }
+
+    static func read() -> BatteryInfo {
+        var isCharging = false
+        var isCharged = false
+        var percent = 0
+
+        if let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+           let list = IOPSCopyPowerSourcesList(snapshot)?.takeRetainedValue() as? [CFTypeRef] {
+            for source in list {
+                guard let desc = IOPSGetPowerSourceDescription(snapshot, source)?.takeUnretainedValue() as? [String: Any] else {
+                    continue
+                }
+                let type = desc[kIOPSTypeKey] as? String
+                if type != nil && type != kIOPSInternalBatteryType { continue }
+
+                isCharging = (desc[kIOPSIsChargingKey] as? Bool) ?? false
+                isCharged = (desc[kIOPSIsChargedKey] as? Bool) ?? false
+                let cur = (desc[kIOPSCurrentCapacityKey] as? Int) ?? 0
+                let maxCap = (desc[kIOPSMaxCapacityKey] as? Int) ?? 100
+                percent = maxCap > 0
+                    ? min(100, max(0, Int((Double(cur) / Double(maxCap) * 100.0).rounded())))
+                    : min(100, max(0, cur))
+                break
+            }
+        }
+        return BatteryInfo(isCharging: isCharging, isCharged: isCharged, percent: percent)
+    }
+}
+
+// MARK: - Preferences
+
+enum BorderShapeMode: String {
+    case notch
+    case pill
+}
+
+enum ProgressDirection: String {
+    case leftToRight
+    case symmetric
+}
+
+final class BorderPrefs {
+    private let defaults = UserDefaults.standard
+
+    var shape: BorderShapeMode {
+        get { BorderShapeMode(rawValue: defaults.string(forKey: "shape") ?? "notch") ?? .notch }
+        set { defaults.set(newValue.rawValue, forKey: "shape") }
+    }
+
+    var extraWidth: CGFloat {
+        get { CGFloat(defaults.double(forKey: "extraWidth")) }
+        set { defaults.set(Double(newValue), forKey: "extraWidth") }
+    }
+
+    var extraHeight: CGFloat {
+        get { CGFloat(defaults.double(forKey: "extraHeight")) }
+        set { defaults.set(Double(newValue), forKey: "extraHeight") }
+    }
+
+    var extraCornerRadius: CGFloat {
+        get { CGFloat(defaults.double(forKey: "extraCornerRadius")) }
+        set { defaults.set(Double(newValue), forKey: "extraCornerRadius") }
+    }
+
+    var lineWidth: CGFloat {
+        get {
+            let v = defaults.double(forKey: "lineWidth")
+            return v > 0 ? CGFloat(v) : 3.0
+        }
+        set { defaults.set(Double(newValue), forKey: "lineWidth") }
+    }
+
+    var direction: ProgressDirection {
+        get { ProgressDirection(rawValue: defaults.string(forKey: "direction") ?? "leftToRight") ?? .leftToRight }
+        set { defaults.set(newValue.rawValue, forKey: "direction") }
+    }
+
+    var glowEnabled: Bool {
+        get {
+            if defaults.object(forKey: "glowEnabled") == nil { return true }
+            return defaults.bool(forKey: "glowEnabled")
+        }
+        set { defaults.set(newValue, forKey: "glowEnabled") }
+    }
+
+    func resetAutoFit() {
+        extraWidth = 0
+        extraHeight = 0
+        extraCornerRadius = 0
+    }
+}
+
+// MARK: - Adaptive Notch Metrics
+
+struct NotchMetrics {
+    /// Width between the vertical side walls of the physical notch (excluding top ears).
+    let bodyWidth: CGFloat
+    /// Height from the top edge of the display to the bottom edge of the notch.
+    let height: CGFloat
+    /// Concave top-shoulder ear radius where the notch flares into the top bezel.
+    let topEarRadius: CGFloat
+    /// Convex bottom corner radius of the notch silhouette.
+    let bottomRadius: CGFloat
+    /// Whether this display reports a real hardware notch via NSScreen.
+    let hasPhysicalNotch: Bool
+
+    /// Derives exact notch silhouette proportions dynamically from any MacBook's NSScreen.
+    /// Works across 13"/15" MacBook Air, 14"/16" MacBook Pro (M1-M5), and all scaled resolutions.
+    static func detect(for screen: NSScreen, prefs: BorderPrefs) -> NotchMetrics {
+        let safeTop = screen.safeAreaInsets.top
+
+        var gapWidth: CGFloat = 185.0
+        var baseHeight: CGFloat = 32.0
+        var hasPhysicalNotch = false
+
+        if safeTop > 0,
+           let leftArea = screen.auxiliaryTopLeftArea,
+           let rightArea = screen.auxiliaryTopRightArea {
+            let detectedGap = rightArea.minX - leftArea.maxX
+            if detectedGap > 40 {
+                gapWidth = detectedGap
+                baseHeight = safeTop
+                hasPhysicalNotch = true
+            }
+        }
+
+        // Apple's notch scales proportionally with safeAreaInsets.top across models & scaling modes:
+        // - 14"/16" MacBook Pro default scaling: safeTop ≈ 32 pt, gap ≈ 185 pt -> topEar ≈ 6.5 pt, bottomR ≈ 10 pt
+        // - 13"/15" MacBook Air default scaling: safeTop ≈ 37-38 pt, gap ≈ 204 pt -> topEar ≈ 7.5 pt, bottomR ≈ 12 pt
+        // auxiliaryTopLeftArea / auxiliaryTopRightArea bound the outer edge of the concave top ears,
+        // so the vertical body walls sit inward by topEarRadius on each side.
+        let height = max(22.0, baseHeight + prefs.extraHeight)
+        let topEarRadius = max(4.0, (height * 0.20).rounded())
+        let baseBottomRadius = (height * 0.31).rounded()
+        let bottomRadius = max(4.0, min(height - topEarRadius - 2.0, baseBottomRadius + prefs.extraCornerRadius))
+
+        // Subtract the two concave top-ear flares from the auxiliary gap to align flush with the physical vertical walls.
+        let physicalBodyWidth = gapWidth - (topEarRadius * 2.0)
+        let bodyWidth = max(100.0, physicalBodyWidth + prefs.extraWidth)
+
+        return NotchMetrics(
+            bodyWidth: bodyWidth,
+            height: height,
+            topEarRadius: topEarRadius,
+            bottomRadius: bottomRadius,
+            hasPhysicalNotch: hasPhysicalNotch
+        )
+    }
+
+    /// Total horizontal span including both top concave ears.
+    var totalSpanWidth: CGFloat {
+        return bodyWidth + topEarRadius * 2.0
+    }
+}
+
+// MARK: - Notch Border Path Builder
+
+enum NotchPathBuilder {
+    /// Builds a continuous path hugging the *outer* contour of a MacBook notch (or Pill).
+    /// Coordinate system: CoreGraphics (y increases upward; top of screen = `topY`).
+    ///
+    /// For `.notch`, the stroke center is offset *outward* from the physical black notch cutout
+    /// by `lineWidth / 2` so 100% of the glowing line sits on visible pixels right against the notch
+    /// (zero pixels lost underneath the hardware black cutout and zero gap between notch and line).
+    static func makePath(
+        metrics: NotchMetrics,
+        shape: BorderShapeMode,
+        lineWidth: CGFloat,
+        centerX: CGFloat,
+        topY: CGFloat
+    ) -> CGPath {
+        let halfStroke = lineWidth / 2.0
+        let path = CGMutablePath()
+
+        switch shape {
+        case .notch:
+            // Offset outward by halfStroke so inner edge of stroke kisses the hardware notch
+            let leftWallX = centerX - metrics.bodyWidth / 2.0 - halfStroke
+            let rightWallX = centerX + metrics.bodyWidth / 2.0 + halfStroke
+            let bottomY = topY - metrics.height - halfStroke
+
+            // Concentric corner radii:
+            // - Top concave ear turns around an outer center; offsetting outward shrinks inner ear slightly
+            // - Bottom convex corner turns around an inner center; offsetting outward adds halfStroke
+            let topR = max(3.0, metrics.topEarRadius)
+            let bottomR = max(4.0, min(metrics.bottomRadius + halfStroke, (metrics.height - topR)))
+
+            // 1. Start at top-left ear tip flush with the top edge of the display
+            path.move(to: CGPoint(x: leftWallX - topR, y: topY))
+
+            // 2. Concave top-left ear curving smoothly down into the left vertical wall
+            // Circle center is at (leftWallX - topR, topY - topR), radius topR
+            // From angle +pi/2 (top) clockwise to 0 (right -> tangent to leftWallX going downward)
+            path.addArc(
+                center: CGPoint(x: leftWallX - topR, y: topY - topR),
+                radius: topR,
+                startAngle: .pi / 2.0,
+                endAngle: 0,
+                clockwise: true
+            )
+
+            // 3. Left vertical wall downward
+            path.addLine(to: CGPoint(x: leftWallX, y: bottomY + bottomR))
+
+            // 4. Convex bottom-left corner curving smoothly into the bottom edge
+            // Circle center is at (leftWallX + bottomR, bottomY + bottomR)
+            // From angle pi (left) counter-clockwise to 3*pi/2 (bottom)
+            path.addArc(
+                center: CGPoint(x: leftWallX + bottomR, y: bottomY + bottomR),
+                radius: bottomR,
+                startAngle: .pi,
+                endAngle: .pi * 1.5,
+                clockwise: false
+            )
+
+            // 5. Bottom horizontal edge left -> right
+            path.addLine(to: CGPoint(x: rightWallX - bottomR, y: bottomY))
+
+            // 6. Convex bottom-right corner curving smoothly up into the right vertical wall
+            // Circle center is at (rightWallX - bottomR, bottomY + bottomR)
+            // From angle 3*pi/2 (bottom) counter-clockwise to 0 (right)
+            path.addArc(
+                center: CGPoint(x: rightWallX - bottomR, y: bottomY + bottomR),
+                radius: bottomR,
+                startAngle: .pi * 1.5,
+                endAngle: 0,
+                clockwise: false
+            )
+
+            // 7. Right vertical wall upward
+            path.addLine(to: CGPoint(x: rightWallX, y: topY - topR))
+
+            // 8. Concave top-right ear curving smoothly out to the top edge of the display
+            // Circle center is at (rightWallX + topR, topY - topR)
+            // From angle pi (left -> tangent to rightWallX going upward) clockwise to pi/2 (top)
+            path.addArc(
+                center: CGPoint(x: rightWallX + topR, y: topY - topR),
+                radius: topR,
+                startAngle: .pi,
+                endAngle: .pi / 2.0,
+                clockwise: true
+            )
+
+        case .pill:
+            let pillWidth = metrics.bodyWidth + lineWidth
+            let pillHeight = metrics.height + lineWidth
+            let r = CGRect(
+                x: centerX - pillWidth / 2.0,
+                y: topY - pillHeight,
+                width: pillWidth,
+                height: pillHeight
+            ).insetBy(dx: halfStroke, dy: halfStroke)
+            let cr = min(r.height / 2.0, 16.0)
+            let midX = r.midX
+
+            path.move(to: CGPoint(x: midX, y: r.maxY))
+            path.addLine(to: CGPoint(x: r.maxX - cr, y: r.maxY))
+            path.addArc(center: CGPoint(x: r.maxX - cr, y: r.midY), radius: cr, startAngle: .pi / 2.0, endAngle: -.pi / 2.0, clockwise: true)
+            path.addLine(to: CGPoint(x: r.minX + cr, y: r.minY))
+            path.addArc(center: CGPoint(x: r.minX + cr, y: r.midY), radius: cr, startAngle: -.pi / 2.0, endAngle: .pi / 2.0, clockwise: true)
+            path.closeSubpath()
+        }
+
+        return path
+    }
+}
+
+// MARK: - Notch Border Overlay View
+
+final class NotchBorderView: NSView {
+    private let trackLayer = CAShapeLayer()
+    private let progressLayer = CAShapeLayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+
+        trackLayer.fillColor = NSColor.clear.cgColor
+        trackLayer.lineCap = .round
+        trackLayer.lineJoin = .round
+
+        progressLayer.fillColor = NSColor.clear.cgColor
+        progressLayer.lineCap = .round
+        progressLayer.lineJoin = .round
+
+        layer?.addSublayer(trackLayer)
+        layer?.addSublayer(progressLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(
+        metrics: NotchMetrics,
+        shape: BorderShapeMode,
+        lineWidth: CGFloat,
+        direction: ProgressDirection,
+        glow: Bool,
+        percent: Int,
+        topMargin: CGFloat,
+        animated: Bool
+    ) {
+        let clamped = max(0, min(100, percent))
+        let topY = bounds.maxY - topMargin
+        let centerX = bounds.midX
+
+        let path = NotchPathBuilder.makePath(
+            metrics: metrics,
+            shape: shape,
+            lineWidth: lineWidth,
+            centerX: centerX,
+            topY: topY
+        )
+
+        trackLayer.frame = bounds
+        progressLayer.frame = bounds
+        trackLayer.path = path
+        progressLayer.path = path
+        trackLayer.lineWidth = lineWidth
+        progressLayer.lineWidth = lineWidth
+
+        let color = BatteryInfo.color(for: clamped)
+        trackLayer.strokeColor = color.withAlphaComponent(0.18).cgColor
+        progressLayer.strokeColor = color.cgColor
+
+        if glow {
+            progressLayer.shadowColor = color.cgColor
+            progressLayer.shadowRadius = 6.5
+            progressLayer.shadowOpacity = 0.85
+            progressLayer.shadowOffset = .zero
+            ensurePulseAnimation()
+        } else {
+            progressLayer.shadowOpacity = 0.0
+            progressLayer.removeAnimation(forKey: "glowPulse")
+        }
+
+        let fraction = CGFloat(clamped) / 100.0
+        let targetStart: CGFloat
+        let targetEnd: CGFloat
+        switch direction {
+        case .leftToRight:
+            targetStart = 0.0
+            targetEnd = fraction
+        case .symmetric:
+            let half = fraction / 2.0
+            targetStart = max(0.0, 0.5 - half)
+            targetEnd = min(1.0, 0.5 + half)
+        }
+
+        if animated {
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.45)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
+            progressLayer.strokeStart = targetStart
+            progressLayer.strokeEnd = targetEnd
+            CATransaction.commit()
+        } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            progressLayer.strokeStart = targetStart
+            progressLayer.strokeEnd = targetEnd
+            CATransaction.commit()
+        }
+    }
+
+    private func ensurePulseAnimation() {
+        if progressLayer.animation(forKey: "glowPulse") != nil { return }
+        let pulse = CABasicAnimation(keyPath: "shadowOpacity")
+        pulse.fromValue = 0.55
+        pulse.toValue = 0.95
+        pulse.duration = 1.8
+        pulse.autoreverses = true
+        pulse.repeatCount = .infinity
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        progressLayer.add(pulse, forKey: "glowPulse")
+    }
+}
+
+// MARK: - Overlay Window Controller
+
+final class OverlayController {
+    private let window: NSWindow
+    private let borderView: NotchBorderView
+    private let glowPadding: CGFloat = 16.0
+
+    init() {
+        borderView = NotchBorderView(frame: .zero)
+        window = NSWindow(
+            contentRect: .zero,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.ignoresMouseEvents = true
+        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
+        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        window.contentView = borderView
+    }
+
+    private func targetScreen() -> NSScreen? {
+        if let notched = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) {
+            return notched
+        }
+        return NSScreen.main ?? NSScreen.screens.first
+    }
+
+    func update(percent: Int, visible: Bool, prefs: BorderPrefs, animated: Bool) {
+        guard visible, let screen = targetScreen() else {
+            window.orderOut(nil)
+            return
+        }
+
+        let metrics = NotchMetrics.detect(for: screen, prefs: prefs)
+        let effectiveShape: BorderShapeMode = (!metrics.hasPhysicalNotch && prefs.shape == .notch && UserDefaults.standard.string(forKey: "shape") == nil)
+            ? .pill
+            : prefs.shape
+
+        let frame = screen.frame
+        let winWidth = metrics.totalSpanWidth + prefs.lineWidth + glowPadding * 2.0
+        let winHeight: CGFloat
+        let winY: CGFloat
+        let topMargin: CGFloat
+
+        if effectiveShape == .notch {
+            // Top of window aligns flush with the top edge of the display
+            topMargin = 0.0
+            winHeight = metrics.height + prefs.lineWidth + glowPadding
+            winY = frame.maxY - winHeight
+        } else {
+            topMargin = glowPadding
+            winHeight = metrics.height + prefs.lineWidth + glowPadding * 2.0
+            winY = frame.maxY - winHeight - 4.0 + glowPadding
+        }
+
+        let winX = frame.midX - winWidth / 2.0
+        let winFrame = CGRect(x: winX, y: winY, width: winWidth, height: winHeight)
+
+        window.setFrame(winFrame, display: false)
+        borderView.frame = CGRect(origin: .zero, size: winFrame.size)
+        borderView.configure(
+            metrics: metrics,
+            shape: effectiveShape,
+            lineWidth: prefs.lineWidth,
+            direction: prefs.direction,
+            glow: prefs.glowEnabled,
+            percent: percent,
+            topMargin: topMargin,
+            animated: animated
+        )
+        if !window.isVisible {
+            window.orderFrontRegardless()
+        }
+    }
+}
+
+// MARK: - App Delegate & Menu Bar Controller
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let prefs = BorderPrefs()
+    private let overlay = OverlayController()
+    private var statusItem: NSStatusItem!
+    private var previewPercent: Int? = nil
+    private var lastBattery = BatteryInfo.read()
+    private var powerRunLoopSource: CFRunLoopSource?
+    private var refreshTimer: Timer?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let btn = statusItem.button {
+            btn.image = NSImage(systemSymbolName: "bolt.circle", accessibilityDescription: "NotchChargeBorder")
+        }
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(screensChanged),
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: nil
+        )
+
+        setupPowerObserver()
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: true) { [weak self] _ in
+            self?.refreshState(animated: true)
+        }
+
+        refreshState(animated: false)
+    }
+
+    private func setupPowerObserver() {
+        let ctx = Unmanaged.passUnretained(self).toOpaque()
+        let cb: IOPowerSourceCallbackType = { context in
+            guard let context = context else { return }
+            let delegate = Unmanaged<AppDelegate>.fromOpaque(context).takeUnretainedValue()
+            DispatchQueue.main.async {
+                delegate.refreshState(animated: true)
+            }
+        }
+        if let src = IOPSNotificationCreateRunLoopSource(cb, ctx)?.takeRetainedValue() {
+            powerRunLoopSource = src
+            CFRunLoopAddSource(CFRunLoopGetMain(), src, .defaultMode)
+        }
+    }
+
+    @objc private func screensChanged() {
+        refreshState(animated: false)
+    }
+
+    private func refreshState(animated: Bool) {
+        lastBattery = BatteryInfo.read()
+
+        let effectivePercent: Int
+        let visible: Bool
+        if let testPct = previewPercent {
+            effectivePercent = testPct
+            visible = true
+        } else {
+            effectivePercent = lastBattery.percent
+            visible = lastBattery.shouldShow
+        }
+
+        overlay.update(percent: effectivePercent, visible: visible, prefs: prefs, animated: animated)
+        rebuildMenu()
+    }
+
+    private func rebuildMenu() {
+        let menu = NSMenu()
+
+        let statusTitle: String
+        if let testPct = previewPercent {
+            statusTitle = "Preview: \(testPct)% (\(BatteryInfo.colorName(for: testPct)))"
+        } else if lastBattery.shouldShow {
+            statusTitle = "\(L10n.charging): \(lastBattery.percent)% · \(BatteryInfo.colorName(for: lastBattery.percent))"
+        } else if lastBattery.percent >= 100 || lastBattery.isCharged {
+            statusTitle = L10n.hiddenFull
+        } else {
+            statusTitle = "\(L10n.hiddenNotCharging) (\(lastBattery.percent)%)"
+        }
+        let header = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        menu.addItem(header)
+        menu.addItem(.separator())
+
+        // Preview submenu
+        let previewItem = NSMenuItem(title: L10n.previewMenu, action: nil, keyEquivalent: "")
+        let previewSub = NSMenu()
+        let liveItem = NSMenuItem(title: L10n.liveMode, action: #selector(selectLive), keyEquivalent: "")
+        liveItem.state = (previewPercent == nil) ? .on : .off
+        previewSub.addItem(liveItem)
+        previewSub.addItem(.separator())
+
+        for (pct, label) in [(8, "8% (\(BatteryInfo.colorName(for: 8)))"),
+                             (45, "45% (\(BatteryInfo.colorName(for: 45)))"),
+                             (82, "82% (\(BatteryInfo.colorName(for: 82)))")] {
+            let item = NSMenuItem(title: label, action: #selector(selectPreview(_:)), keyEquivalent: "")
+            item.tag = pct
+            item.state = (previewPercent == pct) ? .on : .off
+            previewSub.addItem(item)
+        }
+        previewItem.submenu = previewSub
+        menu.addItem(previewItem)
+
+        // Shape submenu
+        let shapeItem = NSMenuItem(title: L10n.shapeMenu, action: nil, keyEquivalent: "")
+        let shapeSub = NSMenu()
+        let notchItem = NSMenuItem(title: L10n.shapeNotch, action: #selector(selectShapeNotch), keyEquivalent: "")
+        notchItem.state = (prefs.shape == .notch) ? .on : .off
+        let pillItem = NSMenuItem(title: L10n.shapePill, action: #selector(selectShapePill), keyEquivalent: "")
+        pillItem.state = (prefs.shape == .pill) ? .on : .off
+        shapeSub.addItem(notchItem)
+        shapeSub.addItem(pillItem)
+        shapeItem.submenu = shapeSub
+        menu.addItem(shapeItem)
+
+        // Fit / Fine-tune submenu
+        let fitItem = NSMenuItem(title: L10n.adjustMenu, action: nil, keyEquivalent: "")
+        let fitSub = NSMenu()
+        for (extra, title) in [(0, L10n.widthAuto), (56, L10n.widthCompact), (100, L10n.widthSlim), (140, L10n.widthWide)] {
+            let item = NSMenuItem(title: title, action: #selector(selectWidthPreset(_:)), keyEquivalent: "")
+            item.tag = extra
+            item.state = (Int(prefs.extraWidth) == extra) ? .on : .off
+            fitSub.addItem(item)
+        }
+        fitSub.addItem(.separator())
+        fitSub.addItem(NSMenuItem(title: L10n.wider2, action: #selector(increaseWidth2), keyEquivalent: ""))
+        fitSub.addItem(NSMenuItem(title: L10n.narrower2, action: #selector(decreaseWidth2), keyEquivalent: ""))
+        fitSub.addItem(NSMenuItem(title: L10n.wider10, action: #selector(increaseWidth10), keyEquivalent: ""))
+        fitSub.addItem(NSMenuItem(title: L10n.narrower10, action: #selector(decreaseWidth10), keyEquivalent: ""))
+        fitSub.addItem(.separator())
+        fitSub.addItem(NSMenuItem(title: L10n.heightPlus, action: #selector(increaseHeight), keyEquivalent: ""))
+        fitSub.addItem(NSMenuItem(title: L10n.heightMinus, action: #selector(decreaseHeight), keyEquivalent: ""))
+        fitSub.addItem(NSMenuItem(title: L10n.radiusPlus, action: #selector(increaseRadius), keyEquivalent: ""))
+        fitSub.addItem(NSMenuItem(title: L10n.radiusMinus, action: #selector(decreaseRadius), keyEquivalent: ""))
+        fitSub.addItem(.separator())
+        fitSub.addItem(NSMenuItem(title: L10n.resetAuto, action: #selector(resetFit), keyEquivalent: ""))
+        fitItem.submenu = fitSub
+        menu.addItem(fitItem)
+
+        // Thickness submenu
+        let thickItem = NSMenuItem(title: L10n.thicknessMenu, action: nil, keyEquivalent: "")
+        let thickSub = NSMenu()
+        for (tag, title) in [(20, L10n.thin), (30, L10n.medium), (45, L10n.bold)] {
+            let item = NSMenuItem(title: title, action: #selector(selectThickness(_:)), keyEquivalent: "")
+            item.tag = tag
+            item.state = (Int((prefs.lineWidth * 10).rounded()) == tag) ? .on : .off
+            thickSub.addItem(item)
+        }
+        thickItem.submenu = thickSub
+        menu.addItem(thickItem)
+
+        // Direction submenu
+        let dirItem = NSMenuItem(title: L10n.directionMenu, action: nil, keyEquivalent: "")
+        let dirSub = NSMenu()
+        let ltr = NSMenuItem(title: L10n.dirLeftToRight, action: #selector(selectDirLTR), keyEquivalent: "")
+        ltr.state = (prefs.direction == .leftToRight) ? .on : .off
+        let sym = NSMenuItem(title: L10n.dirSymmetric, action: #selector(selectDirSym), keyEquivalent: "")
+        sym.state = (prefs.direction == .symmetric) ? .on : .off
+        dirSub.addItem(ltr)
+        dirSub.addItem(sym)
+        dirItem.submenu = dirSub
+        menu.addItem(dirItem)
+
+        // Glow toggle
+        let glowItem = NSMenuItem(title: L10n.glowToggle, action: #selector(toggleGlow), keyEquivalent: "")
+        glowItem.state = prefs.glowEnabled ? .on : .off
+        menu.addItem(glowItem)
+
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: L10n.quit, action: #selector(quitApp), keyEquivalent: "q"))
+
+        statusItem.menu = menu
+    }
+
+    @objc private func selectLive() { previewPercent = nil; refreshState(animated: true) }
+    @objc private func selectPreview(_ sender: NSMenuItem) { previewPercent = sender.tag; refreshState(animated: true) }
+    @objc private func selectShapeNotch() { prefs.shape = .notch; refreshState(animated: false) }
+    @objc private func selectShapePill() { prefs.shape = .pill; refreshState(animated: false) }
+    @objc private func selectWidthPreset(_ sender: NSMenuItem) { prefs.extraWidth = CGFloat(sender.tag); refreshState(animated: false) }
+    @objc private func increaseWidth2() { prefs.extraWidth += 2; refreshState(animated: false) }
+    @objc private func decreaseWidth2() { prefs.extraWidth = max(-60, prefs.extraWidth - 2); refreshState(animated: false) }
+    @objc private func increaseWidth10() { prefs.extraWidth += 10; refreshState(animated: false) }
+    @objc private func decreaseWidth10() { prefs.extraWidth = max(-60, prefs.extraWidth - 10); refreshState(animated: false) }
+    @objc private func increaseHeight() { prefs.extraHeight += 1; refreshState(animated: false) }
+    @objc private func decreaseHeight() { prefs.extraHeight = max(-10, prefs.extraHeight - 1); refreshState(animated: false) }
+    @objc private func increaseRadius() { prefs.extraCornerRadius = min(10, prefs.extraCornerRadius + 1); refreshState(animated: false) }
+    @objc private func decreaseRadius() { prefs.extraCornerRadius = max(-8, prefs.extraCornerRadius - 1); refreshState(animated: false) }
+    @objc private func resetFit() { prefs.resetAutoFit(); refreshState(animated: false) }
+    @objc private func selectThickness(_ sender: NSMenuItem) { prefs.lineWidth = CGFloat(sender.tag) / 10.0; refreshState(animated: false) }
+    @objc private func selectDirLTR() { prefs.direction = .leftToRight; refreshState(animated: true) }
+    @objc private func selectDirSym() { prefs.direction = .symmetric; refreshState(animated: true) }
+    @objc private func toggleGlow() { prefs.glowEnabled.toggle(); refreshState(animated: false) }
+    @objc private func quitApp() { NSApp.terminate(nil) }
+}
+
+// MARK: - Main
+
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+let delegate = AppDelegate()
+app.delegate = delegate
+app.run()
