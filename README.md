@@ -23,6 +23,7 @@ Automatically localizes its menu bar UI to **English** or **Spanish** based on y
   - **Fit to Notch / Island:** Presets for `Auto (Physical Notch)` or wider `DynamicLake` island widths (`+56 pt`, `+100 pt`, `+140 pt`), plus fine-tuning (`±2 pt` / `±10 pt` width, `±1 pt` height, `±1 pt` corner radius) and **Reset to Auto Fit**.
   - **Line Thickness:** Thin (`2.0 pt`), Medium (`3.0 pt`), Bold (`4.5 pt`).
   - **Progress Direction:** `Left → Right` or `Symmetric from Center`.
+  - **Continuous Charging Animation:** Smooth repeating energy sweep filling from 0% up to your current charge level (toggleable ON/OFF).
   - **Neon Glow:** Toggle subtle pulsing glow on/off.
 
 ### Requirements
@@ -69,7 +70,7 @@ open NotchChargeBorder.app
   - **Probar colores:** vista previa instantánea al `8%` (Rojo), `45%` (Amarillo) y `82%` (Verde), o volver al modo en vivo.
   - **Forma:** `Notch (adaptativo)` o `Pill (isla flotante)`.
   - **Ajustar al notch / isla:** presets `Auto (Notch físico)` o anchos de `DynamicLake` (`+56 pt`, `+100 pt`, `+140 pt`), más ajuste fino de ancho (`±2 pt` / `±10 pt`), alto (`±1 pt`), curvatura (`±1 pt`) y restablecer a automático.
-  - **Grosor de línea, dirección** (*Izquierda → Derecha* o *Simétrico desde el centro*) y **Brillo neón (Glow)**.
+  - **Grosor de línea, dirección** (*Izquierda → Derecha* o *Simétrico desde el centro*), **Animación de carga continua** (barrido luminoso constante hasta el porcentaje actual) y **Brillo neón (Glow)**.
 
 ### Requisitos
 

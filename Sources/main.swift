@@ -41,6 +41,7 @@ enum L10n {
     static var dirLeftToRight: String { isSpanish ? "Izquierda → Derecha" : "Left → Right" }
     static var dirSymmetric: String { isSpanish ? "Simétrico desde el centro" : "Symmetric from Center" }
     static var glowToggle: String { isSpanish ? "Brillo neón (Glow)" : "Neon Glow" }
+    static var flowToggle: String { isSpanish ? "Animación de carga continua" : "Continuous Charging Animation" }
     static var quit: String { isSpanish ? "Salir" : "Quit" }
 }
 
@@ -157,6 +158,14 @@ final class BorderPrefs {
             return defaults.bool(forKey: "glowEnabled")
         }
         set { defaults.set(newValue, forKey: "glowEnabled") }
+    }
+
+    var flowAnimationEnabled: Bool {
+        get {
+            if defaults.object(forKey: "flowAnimationEnabled") == nil { return true }
+            return defaults.bool(forKey: "flowAnimationEnabled")
+        }
+        set { defaults.set(newValue, forKey: "flowAnimationEnabled") }
     }
 
     func resetAutoFit() {
@@ -346,22 +355,20 @@ enum NotchPathBuilder {
 final class NotchBorderView: NSView {
     private let trackLayer = CAShapeLayer()
     private let progressLayer = CAShapeLayer()
+    private let flowLayer = CAShapeLayer()
+    private var lastRenderSignature: String?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
 
-        trackLayer.fillColor = NSColor.clear.cgColor
-        trackLayer.lineCap = .round
-        trackLayer.lineJoin = .round
-
-        progressLayer.fillColor = NSColor.clear.cgColor
-        progressLayer.lineCap = .round
-        progressLayer.lineJoin = .round
-
-        layer?.addSublayer(trackLayer)
-        layer?.addSublayer(progressLayer)
+        for l in [trackLayer, progressLayer, flowLayer] {
+            l.fillColor = NSColor.clear.cgColor
+            l.lineCap = .round
+            l.lineJoin = .round
+            layer?.addSublayer(l)
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -372,11 +379,18 @@ final class NotchBorderView: NSView {
         lineWidth: CGFloat,
         direction: ProgressDirection,
         glow: Bool,
+        flowAnimation: Bool,
         percent: Int,
         topMargin: CGFloat,
         animated: Bool
     ) {
         let clamped = max(0, min(100, percent))
+        let signature = "\(bounds.size)|\(metrics.bodyWidth)|\(metrics.height)|\(metrics.topEarRadius)|\(metrics.bottomRadius)|\(shape.rawValue)|\(lineWidth)|\(direction.rawValue)|\(glow)|\(flowAnimation)|\(clamped)|\(topMargin)"
+        if lastRenderSignature == signature {
+            return
+        }
+        lastRenderSignature = signature
+
         let topY = bounds.maxY - topMargin
         let centerX = bounds.midX
 
@@ -388,26 +402,46 @@ final class NotchBorderView: NSView {
             topY: topY
         )
 
-        trackLayer.frame = bounds
-        progressLayer.frame = bounds
-        trackLayer.path = path
-        progressLayer.path = path
-        trackLayer.lineWidth = lineWidth
-        progressLayer.lineWidth = lineWidth
+        for l in [trackLayer, progressLayer, flowLayer] {
+            l.frame = bounds
+            l.path = path
+            l.lineWidth = lineWidth
+        }
 
         let color = BatteryInfo.color(for: clamped)
-        trackLayer.strokeColor = color.withAlphaComponent(0.18).cgColor
-        progressLayer.strokeColor = color.cgColor
+        let brightColor = color.blended(withFraction: 0.25, of: .white) ?? color
+
+        trackLayer.strokeColor = color.withAlphaComponent(0.16).cgColor
+
+        // When continuous charging flow is active, keep the base bar at a clean translucent level
+        // so the target percentage is always visible while the bright glowing wave repeatedly fills up to it.
+        progressLayer.strokeColor = flowAnimation
+            ? color.withAlphaComponent(0.42).cgColor
+            : color.cgColor
+
+        flowLayer.strokeColor = brightColor.cgColor
 
         if glow {
-            progressLayer.shadowColor = color.cgColor
-            progressLayer.shadowRadius = 6.5
-            progressLayer.shadowOpacity = 0.85
-            progressLayer.shadowOffset = .zero
-            ensurePulseAnimation()
+            let activeGlowLayer = flowAnimation ? flowLayer : progressLayer
+            let otherLayer = flowAnimation ? progressLayer : flowLayer
+
+            otherLayer.shadowOpacity = 0.0
+            otherLayer.removeAnimation(forKey: "glowPulse")
+
+            activeGlowLayer.shadowColor = color.cgColor
+            activeGlowLayer.shadowRadius = 7.0
+            activeGlowLayer.shadowOpacity = 0.90
+            activeGlowLayer.shadowOffset = .zero
+            if !flowAnimation {
+                ensurePulseAnimation(on: progressLayer)
+            } else {
+                flowLayer.removeAnimation(forKey: "glowPulse")
+            }
         } else {
             progressLayer.shadowOpacity = 0.0
             progressLayer.removeAnimation(forKey: "glowPulse")
+            flowLayer.shadowOpacity = 0.0
+            flowLayer.removeAnimation(forKey: "glowPulse")
         }
 
         let fraction = CGFloat(clamped) / 100.0
@@ -437,10 +471,83 @@ final class NotchBorderView: NSView {
             progressLayer.strokeEnd = targetEnd
             CATransaction.commit()
         }
+
+        applyFlowAnimation(
+            enabled: flowAnimation && clamped > 0,
+            direction: direction,
+            targetStart: targetStart,
+            targetEnd: targetEnd
+        )
     }
 
-    private func ensurePulseAnimation() {
-        if progressLayer.animation(forKey: "glowPulse") != nil { return }
+    private func applyFlowAnimation(
+        enabled: Bool,
+        direction: ProgressDirection,
+        targetStart: CGFloat,
+        targetEnd: CGFloat
+    ) {
+        flowLayer.removeAnimation(forKey: "chargingFlow")
+
+        guard enabled else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            flowLayer.isHidden = true
+            flowLayer.opacity = 0.0
+            CATransaction.commit()
+            return
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        flowLayer.isHidden = false
+        flowLayer.strokeStart = (direction == .symmetric) ? 0.5 : 0.0
+        flowLayer.strokeEnd = (direction == .symmetric) ? 0.5 : 0.0
+        flowLayer.opacity = 0.0
+        CATransaction.commit()
+
+        let duration: CFTimeInterval = 2.4
+        let keyTimes: [NSNumber] = [0.0, 0.68, 0.84, 1.0]
+        let ease = CAMediaTimingFunction(name: .easeInEaseOut)
+        let linear = CAMediaTimingFunction(name: .linear)
+
+        var animations: [CAAnimation] = []
+
+        if direction == .leftToRight {
+            let endAnim = CAKeyframeAnimation(keyPath: "strokeEnd")
+            endAnim.values = [0.0, targetEnd, targetEnd, targetEnd]
+            endAnim.keyTimes = keyTimes
+            endAnim.timingFunctions = [ease, linear, linear]
+            animations.append(endAnim)
+        } else {
+            let startAnim = CAKeyframeAnimation(keyPath: "strokeStart")
+            startAnim.values = [0.5, targetStart, targetStart, targetStart]
+            startAnim.keyTimes = keyTimes
+            startAnim.timingFunctions = [ease, linear, linear]
+            animations.append(startAnim)
+
+            let endAnim = CAKeyframeAnimation(keyPath: "strokeEnd")
+            endAnim.values = [0.5, targetEnd, targetEnd, targetEnd]
+            endAnim.keyTimes = keyTimes
+            endAnim.timingFunctions = [ease, linear, linear]
+            animations.append(endAnim)
+        }
+
+        let opacityAnim = CAKeyframeAnimation(keyPath: "opacity")
+        opacityAnim.values = [0.0, 1.0, 1.0, 0.0]
+        opacityAnim.keyTimes = [0.0, 0.08, 0.80, 1.0]
+        opacityAnim.timingFunctions = [linear, linear, ease]
+        animations.append(opacityAnim)
+
+        let group = CAAnimationGroup()
+        group.animations = animations
+        group.duration = duration
+        group.repeatCount = .infinity
+        group.isRemovedOnCompletion = false
+        flowLayer.add(group, forKey: "chargingFlow")
+    }
+
+    private func ensurePulseAnimation(on targetLayer: CAShapeLayer) {
+        if targetLayer.animation(forKey: "glowPulse") != nil { return }
         let pulse = CABasicAnimation(keyPath: "shadowOpacity")
         pulse.fromValue = 0.55
         pulse.toValue = 0.95
@@ -448,7 +555,7 @@ final class NotchBorderView: NSView {
         pulse.autoreverses = true
         pulse.repeatCount = .infinity
         pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        progressLayer.add(pulse, forKey: "glowPulse")
+        targetLayer.add(pulse, forKey: "glowPulse")
     }
 }
 
@@ -522,6 +629,7 @@ final class OverlayController {
             lineWidth: prefs.lineWidth,
             direction: prefs.direction,
             glow: prefs.glowEnabled,
+            flowAnimation: prefs.flowAnimationEnabled,
             percent: percent,
             topMargin: topMargin,
             animated: animated
@@ -697,6 +805,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dirItem.submenu = dirSub
         menu.addItem(dirItem)
 
+        // Continuous charging fill animation toggle
+        let flowItem = NSMenuItem(title: L10n.flowToggle, action: #selector(toggleFlow), keyEquivalent: "")
+        flowItem.state = prefs.flowAnimationEnabled ? .on : .off
+        menu.addItem(flowItem)
+
         // Glow toggle
         let glowItem = NSMenuItem(title: L10n.glowToggle, action: #selector(toggleGlow), keyEquivalent: "")
         glowItem.state = prefs.glowEnabled ? .on : .off
@@ -725,6 +838,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func selectThickness(_ sender: NSMenuItem) { prefs.lineWidth = CGFloat(sender.tag) / 10.0; refreshState(animated: false) }
     @objc private func selectDirLTR() { prefs.direction = .leftToRight; refreshState(animated: true) }
     @objc private func selectDirSym() { prefs.direction = .symmetric; refreshState(animated: true) }
+    @objc private func toggleFlow() { prefs.flowAnimationEnabled.toggle(); refreshState(animated: false) }
     @objc private func toggleGlow() { prefs.glowEnabled.toggle(); refreshState(animated: false) }
     @objc private func quitApp() { NSApp.terminate(nil) }
 }

@@ -8,7 +8,7 @@ DIST_DIR="$ROOT_DIR/dist"
 BUILD_TMP="$(mktemp -d)"
 trap 'rm -rf "$BUILD_TMP"' EXIT
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 ARCHIVE="$DIST_DIR/NotchChargeBorder-${VERSION}.zip"
 
 mkdir -p "$MACOS_DIR" "$DIST_DIR"
