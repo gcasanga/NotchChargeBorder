@@ -26,6 +26,7 @@ Automatically localizes its menu bar UI to **English** or **Spanish** based on y
   - **Visual Style:** `Liquid Glass (Diffused)` *(default)* with multi-layered soft halo & pearlescent specular ribbon, or `Crisp Neon`.
   - **Continuous Charging Animation:** Smooth repeating energy sweep filling from 0% up to your current charge level (toggleable ON/OFF).
   - **Neon Glow:** Toggle subtle pulsing glow on/off.
+  - **Hide in Full Screen & During Video Playback:** Automatically hides in native or borderless full-screen apps/games and whenever video playback is active in Safari, Chrome, Arc, Brave, Firefox, VLC, IINA, QuickTime, Apple TV, etc. (no Accessibility or Screen Recording permissions required).
 
 ### Requirements
 
@@ -73,6 +74,7 @@ open NotchChargeBorder.app
   - **Ajustar al notch / isla:** presets `Auto (Notch físico)` o anchos de `DynamicLake` (`+56 pt`, `+100 pt`, `+140 pt`), más ajuste fino de ancho (`±2 pt` / `±10 pt`), alto (`±1 pt`), curvatura (`±1 pt`) y restablecer a automático.
   - **Estilo visual:** `Liquid Glass (difuminado)` *(por defecto)* con halo translúcido multicapa y núcleo cristalino, o `Neón nítido`.
   - **Grosor de línea, dirección** (*Izquierda → Derecha* o *Simétrico desde el centro*), **Animación de carga continua** (barrido luminoso constante hasta el porcentaje actual) y **Brillo neón (Glow)**.
+  - **Ocultar en pantalla completa y al reproducir vídeos:** se oculta automáticamente en apps/juegos a pantalla completa y mientras reproduces vídeos en Safari, Chrome, Arc, Brave, Firefox, VLC, IINA, QuickTime, Apple TV, etc. (sin permisos de Accesibilidad ni Grabación de pantalla).
 
 ### Requisitos
 

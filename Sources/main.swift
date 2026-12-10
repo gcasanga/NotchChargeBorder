@@ -3,6 +3,7 @@ import CoreGraphics
 import QuartzCore
 import IOKit
 import IOKit.ps
+import IOKit.pwr_mgt
 
 // MARK: - Localization (ES / EN)
 
@@ -14,6 +15,8 @@ enum L10n {
     static var charging: String { isSpanish ? "Cargando" : "Charging" }
     static var hiddenNotCharging: String { isSpanish ? "Oculto (sin cargar)" : "Hidden (not charging)" }
     static var hiddenFull: String { isSpanish ? "Oculto (100% completa)" : "Hidden (100% charged)" }
+    static var hiddenFullScreen: String { isSpanish ? "Oculto (pantalla completa)" : "Hidden (full screen)" }
+    static var hiddenVideo: String { isSpanish ? "Oculto (reproduciendo vídeo)" : "Hidden (playing video)" }
     static var liveMode: String { isSpanish ? "En vivo (batería real)" : "Live (Real Battery)" }
     static var previewMenu: String { isSpanish ? "Probar colores" : "Preview Colors" }
     static var shapeMenu: String { isSpanish ? "Forma" : "Shape" }
@@ -45,6 +48,8 @@ enum L10n {
     static var styleNeon: String { isSpanish ? "Neón nítido" : "Crisp Neon" }
     static var glowToggle: String { isSpanish ? "Brillo neón (Glow)" : "Neon Glow" }
     static var flowToggle: String { isSpanish ? "Animación de carga continua" : "Continuous Charging Animation" }
+    static var hideFullScreenToggle: String { isSpanish ? "Ocultar en pantalla completa" : "Hide in Full Screen" }
+    static var hideVideoToggle: String { isSpanish ? "Ocultar al reproducir vídeos" : "Hide During Video Playback" }
     static var quit: String { isSpanish ? "Salir" : "Quit" }
 }
 
@@ -179,6 +184,22 @@ final class BorderPrefs {
             return defaults.bool(forKey: "flowAnimationEnabled")
         }
         set { defaults.set(newValue, forKey: "flowAnimationEnabled") }
+    }
+
+    var hideInFullScreen: Bool {
+        get {
+            if defaults.object(forKey: "hideInFullScreen") == nil { return true }
+            return defaults.bool(forKey: "hideInFullScreen")
+        }
+        set { defaults.set(newValue, forKey: "hideInFullScreen") }
+    }
+
+    var hideDuringVideo: Bool {
+        get {
+            if defaults.object(forKey: "hideDuringVideo") == nil { return true }
+            return defaults.bool(forKey: "hideDuringVideo")
+        }
+        set { defaults.set(newValue, forKey: "hideDuringVideo") }
     }
 
     func resetAutoFit() {
@@ -654,6 +675,96 @@ final class NotchBorderView: NSView {
     }
 }
 
+// MARK: - Full Screen & Video Playback Detector (Zero Special Permissions)
+
+enum MediaContextDetector {
+    private static let ignoredFullScreenOwners: Set<String> = [
+        "Window Server", "Dock", "Finder", "Wallpaper", "SystemUIServer",
+        "Control Center", "ControlCenter", "NotchChargeBorder", "DynamicLake Pro",
+        "Notification Center", "Spotlight"
+    ]
+
+    private static let videoPlayerProcesses: Set<String> = [
+        "vlc", "iina", "quicktime player", "tv", "infuse", "mpv", "plex", "elmedia player", "movist", "movist pro"
+    ]
+
+    private static let videoAssertionKeywords: [String] = [
+        "video", "playing video", "video wake lock", "video-playing",
+        "vlc media", "iina", "mpv", "infuse", "quicktime", "movie",
+        "media playback", "avplayer", "netflix", "youtube", "plex", "webcore"
+    ]
+
+    /// Detects borderless or native full-screen windows covering the entire target display.
+    static func isFullScreenActive(on screen: NSScreen) -> Bool {
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? screen.frame.height
+        let qRect = CGRect(
+            x: screen.frame.minX,
+            y: primaryHeight - screen.frame.maxY,
+            width: screen.frame.width,
+            height: screen.frame.height
+        )
+
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+
+        for w in list {
+            let owner = w[kCGWindowOwnerName as String] as? String ?? ""
+            let layer = w[kCGWindowLayer as String] as? Int ?? 0
+            let alpha = w[kCGWindowAlpha as String] as? Double ?? 1.0
+            guard alpha > 0.01, layer >= 0, layer < 25, !ignoredFullScreenOwners.contains(owner) else {
+                continue
+            }
+            if let bDict = w[kCGWindowBounds as String] as? NSDictionary,
+               let bounds = CGRect(dictionaryRepresentation: bDict) {
+                let coversFullDisplay = bounds.width >= qRect.width - 2.0
+                    && bounds.height >= qRect.height - 2.0
+                    && abs(bounds.minX - qRect.minX) <= 4.0
+                    && abs(bounds.minY - qRect.minY) <= 4.0
+                if coversFullDisplay {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /// Detects active video playback across browsers (Safari, Chrome, Arc, Brave, Firefox, Edge)
+    /// and native players (VLC, IINA, QuickTime, Apple TV, mpv, Infuse) via IOKit display-sleep assertions,
+    /// while ignoring generic awake utilities like caffeinate or powerd.
+    static func isVideoPlaying() -> Bool {
+        var unmanaged: Unmanaged<CFDictionary>?
+        let kr = IOPMCopyAssertionsByProcess(&unmanaged)
+        guard kr == kIOReturnSuccess,
+              let dict = unmanaged?.takeRetainedValue() as? [NSNumber: [[String: Any]]] else {
+            return false
+        }
+
+        for (_, list) in dict {
+            for item in list {
+                let type = item["AssertType"] as? String ?? ""
+                guard type == "PreventUserIdleDisplaySleep" || type == "NoDisplaySleepAssertion" else {
+                    continue
+                }
+                let proc = (item["Process Name"] as? String ?? "").lowercased()
+                let name = (item["AssertName"] as? String ?? "").lowercased()
+
+                if proc == "caffeinate" || proc == "powerd" || proc == "windowserver" {
+                    continue
+                }
+
+                if videoPlayerProcesses.contains(proc) {
+                    return true
+                }
+                if videoAssertionKeywords.contains(where: { name.contains($0) }) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+}
+
 // MARK: - Overlay Window Controller
 
 final class OverlayController {
@@ -678,7 +789,7 @@ final class OverlayController {
         window.contentView = borderView
     }
 
-    private func targetScreen() -> NSScreen? {
+    func targetScreen() -> NSScreen? {
         if let notched = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) {
             return notched
         }
@@ -686,6 +797,16 @@ final class OverlayController {
     }
 
     func update(percent: Int, visible: Bool, prefs: BorderPrefs, animated: Bool) {
+        // When hideInFullScreen is enabled, omit .fullScreenAuxiliary so macOS automatically
+        // excludes this overlay from all native macOS Full Screen Spaces.
+        var behavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        if !prefs.hideInFullScreen {
+            behavior.insert(.fullScreenAuxiliary)
+        }
+        if window.collectionBehavior != behavior {
+            window.collectionBehavior = behavior
+        }
+
         guard visible, let screen = targetScreen() else {
             window.orderOut(nil)
             return
@@ -744,6 +865,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var previewPercent: Int? = nil
     private var lastBattery = BatteryInfo.read()
+    private var hiddenReason: String? = nil
+    private var lastStatusTitle: String? = nil
     private var powerRunLoopSource: CFRunLoopSource?
     private var refreshTimer: Timer?
 
@@ -760,12 +883,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             object: nil
         )
 
+        let wsNC = NSWorkspace.shared.notificationCenter
+        wsNC.addObserver(self, selector: #selector(contextChanged), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        wsNC.addObserver(self, selector: #selector(contextChanged), name: NSWorkspace.didActivateApplicationNotification, object: nil)
+
         setupPowerObserver()
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: true) { [weak self] _ in
-            self?.refreshState(animated: true)
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            self?.refreshState(animated: true, forceMenuRebuild: false)
         }
 
-        refreshState(animated: false)
+        refreshState(animated: false, forceMenuRebuild: true)
+    }
+
+    @objc private func contextChanged() {
+        refreshState(animated: false, forceMenuRebuild: false)
     }
 
     private func setupPowerObserver() {
@@ -787,36 +918,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshState(animated: false)
     }
 
-    private func refreshState(animated: Bool) {
+    private func currentStatusTitle() -> String {
+        if let testPct = previewPercent {
+            return "Preview: \(testPct)% (\(BatteryInfo.colorName(for: testPct)))"
+        } else if let reason = hiddenReason {
+            return "\(reason) (\(lastBattery.percent)%)"
+        } else if lastBattery.shouldShow {
+            return "\(L10n.charging): \(lastBattery.percent)% · \(BatteryInfo.colorName(for: lastBattery.percent))"
+        } else if lastBattery.percent >= 100 || lastBattery.isCharged {
+            return L10n.hiddenFull
+        } else {
+            return "\(L10n.hiddenNotCharging) (\(lastBattery.percent)%)"
+        }
+    }
+
+    private func refreshState(animated: Bool, forceMenuRebuild: Bool = true) {
         lastBattery = BatteryInfo.read()
+        hiddenReason = nil
 
         let effectivePercent: Int
-        let visible: Bool
+        var visible: Bool
         if let testPct = previewPercent {
             effectivePercent = testPct
             visible = true
         } else {
             effectivePercent = lastBattery.percent
             visible = lastBattery.shouldShow
+
+            if visible {
+                if prefs.hideInFullScreen, let screen = overlay.targetScreen(), MediaContextDetector.isFullScreenActive(on: screen) {
+                    visible = false
+                    hiddenReason = L10n.hiddenFullScreen
+                } else if prefs.hideDuringVideo && MediaContextDetector.isVideoPlaying() {
+                    visible = false
+                    hiddenReason = L10n.hiddenVideo
+                }
+            }
         }
 
         overlay.update(percent: effectivePercent, visible: visible, prefs: prefs, animated: animated)
-        rebuildMenu()
+        let title = currentStatusTitle()
+        if forceMenuRebuild || title != lastStatusTitle {
+            lastStatusTitle = title
+            rebuildMenu(statusTitle: title)
+        }
     }
 
-    private func rebuildMenu() {
+    private func rebuildMenu(statusTitle: String) {
         let menu = NSMenu()
 
-        let statusTitle: String
-        if let testPct = previewPercent {
-            statusTitle = "Preview: \(testPct)% (\(BatteryInfo.colorName(for: testPct)))"
-        } else if lastBattery.shouldShow {
-            statusTitle = "\(L10n.charging): \(lastBattery.percent)% · \(BatteryInfo.colorName(for: lastBattery.percent))"
-        } else if lastBattery.percent >= 100 || lastBattery.isCharged {
-            statusTitle = L10n.hiddenFull
-        } else {
-            statusTitle = "\(L10n.hiddenNotCharging) (\(lastBattery.percent)%)"
-        }
         let header = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
@@ -924,6 +1074,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(glowItem)
 
         menu.addItem(.separator())
+
+        // Auto-hide toggles
+        let hideFSItem = NSMenuItem(title: L10n.hideFullScreenToggle, action: #selector(toggleHideFullScreen), keyEquivalent: "")
+        hideFSItem.state = prefs.hideInFullScreen ? .on : .off
+        menu.addItem(hideFSItem)
+
+        let hideVidItem = NSMenuItem(title: L10n.hideVideoToggle, action: #selector(toggleHideVideo), keyEquivalent: "")
+        hideVidItem.state = prefs.hideDuringVideo ? .on : .off
+        menu.addItem(hideVidItem)
+
+        menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: L10n.quit, action: #selector(quitApp), keyEquivalent: "q"))
 
         statusItem.menu = menu
@@ -950,6 +1111,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func selectStyleNeon() { prefs.visualStyle = .neon; refreshState(animated: false) }
     @objc private func toggleFlow() { prefs.flowAnimationEnabled.toggle(); refreshState(animated: false) }
     @objc private func toggleGlow() { prefs.glowEnabled.toggle(); refreshState(animated: false) }
+    @objc private func toggleHideFullScreen() { prefs.hideInFullScreen.toggle(); refreshState(animated: false) }
+    @objc private func toggleHideVideo() { prefs.hideDuringVideo.toggle(); refreshState(animated: false) }
     @objc private func quitApp() { NSApp.terminate(nil) }
 }
 
