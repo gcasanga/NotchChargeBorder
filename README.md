@@ -1,5 +1,9 @@
 # NotchChargeBorder
 
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-gcasanga-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/gcasanga)
+
+![NotchChargeBorder Preview](screenshots/preview.png)
+
 A lightweight, native macOS menu bar app that draws a live, glowing battery charging progress line tracing around your MacBook's notch (or floating pill) — inspired by Dynamic Island music progress borders.
 
 Automatically localizes its menu bar UI to **English** or **Spanish** based on your macOS system language.
@@ -108,6 +112,12 @@ open NotchChargeBorder.app
 ## Companion Plugin
 
 Looking for an official DynamicLake plugin with Ring + Percentage inside the Dynamic Island, Sneak Peek, Extra Live Activity, and Lake? Check out [DynamicLakeBatteryCharge](https://github.com/gcasanga/DynamicLakeBatteryCharge).
+
+## Support / Apoyar
+
+If you find this project useful, consider supporting its development:
+
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-gcasanga-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/gcasanga)
 
 ## License
 
