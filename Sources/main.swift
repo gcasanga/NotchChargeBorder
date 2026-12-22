@@ -56,6 +56,7 @@ enum L10n {
 // MARK: - Battery State
 
 struct BatteryInfo: Equatable {
+    let isACPower: Bool
     let isCharging: Bool
     let isCharged: Bool
     let percent: Int
@@ -85,6 +86,7 @@ struct BatteryInfo: Equatable {
     }
 
     static func read() -> BatteryInfo {
+        var isACPower = false
         var isCharging = false
         var isCharged = false
         var percent = 0
@@ -98,6 +100,9 @@ struct BatteryInfo: Equatable {
                 let type = desc[kIOPSTypeKey] as? String
                 if type != nil && type != kIOPSInternalBatteryType { continue }
 
+                if let powerState = desc[kIOPSPowerSourceStateKey] as? String {
+                    isACPower = (powerState == kIOPSACPowerValue)
+                }
                 isCharging = (desc[kIOPSIsChargingKey] as? Bool) ?? false
                 isCharged = (desc[kIOPSIsChargedKey] as? Bool) ?? false
                 let cur = (desc[kIOPSCurrentCapacityKey] as? Int) ?? 0
@@ -108,7 +113,7 @@ struct BatteryInfo: Equatable {
                 break
             }
         }
-        return BatteryInfo(isCharging: isCharging, isCharged: isCharged, percent: percent)
+        return BatteryInfo(isACPower: isACPower, isCharging: isCharging, isCharged: isCharged, percent: percent)
     }
 }
 
@@ -865,6 +870,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var previewPercent: Int? = nil
     private var lastBattery = BatteryInfo.read()
+    private var previousACPower: Bool? = nil
+    private var briefConnectUntil: Date? = nil
+    private var briefHideWorkItem: DispatchWorkItem? = nil
     private var hiddenReason: String? = nil
     private var lastStatusTitle: String? = nil
     private var powerRunLoopSource: CFRunLoopSource?
@@ -936,6 +944,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastBattery = BatteryInfo.read()
         hiddenReason = nil
 
+        // Detect fresh plug-in while already at 100% / charged -> brief 3.5s green confirmation flash
+        let justPluggedIn = (previousACPower == false && lastBattery.isACPower == true)
+        if !lastBattery.isACPower {
+            briefConnectUntil = nil
+            briefHideWorkItem?.cancel()
+        } else if justPluggedIn && !lastBattery.shouldShow {
+            briefConnectUntil = Date().addingTimeInterval(3.5)
+            briefHideWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                self?.briefConnectUntil = nil
+                self?.refreshState(animated: true, forceMenuRebuild: false)
+            }
+            briefHideWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.6, execute: work)
+        }
+        previousACPower = lastBattery.isACPower
+
+        let inBriefConnect = (briefConnectUntil != nil && Date() < briefConnectUntil! && lastBattery.isACPower)
+
         let effectivePercent: Int
         var visible: Bool
         if let testPct = previewPercent {
@@ -943,7 +970,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             visible = true
         } else {
             effectivePercent = lastBattery.percent
-            visible = lastBattery.shouldShow
+            visible = lastBattery.shouldShow || inBriefConnect
 
             if visible {
                 if prefs.hideInFullScreen, let screen = overlay.targetScreen(), MediaContextDetector.isFullScreenActive(on: screen) {
